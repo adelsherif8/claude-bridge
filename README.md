@@ -15,6 +15,11 @@ REST API bridge for Claude Code on WordPress sites with no SSH access.
 
 ## Changelog
 
+### 1.12.3
+- `/gf/captcha` (GET/POST): lists Gravity Forms that have a reCAPTCHA field. POST `{ "skip": [ids] }`
+  makes those forms skip the reCAPTCHA (field hidden, not checked) and turns on Gravity Forms'
+  honeypot instead. The forms themselves are not edited — `{ "skip": [] }` undoes it instantly.
+
 ### 1.12.2
 - Plugin updates (`/plugins`, `/plugins/update`) first ask every GitHub-based update checker
   (Plugin Update Checker) on the site to look again, so a release that came out minutes ago

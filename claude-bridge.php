@@ -3,7 +3,7 @@
  * Plugin Name:  Claude Bridge
  * Plugin URI:   https://adelatya.com
  * Description:  REST API bridge for Claude Code. Token-only or Token+AppPass auth, WAF-safe base64 content, private automatic updates.
- * Version:      1.12.2
+ * Version:      1.12.3
  * Author:       Adel Emad
  * Author URI:   https://adelatya.com
  * License:      GPLv2 or later
@@ -12,7 +12,7 @@
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
-define( 'CB_VERSION', '1.12.2' );
+define( 'CB_VERSION', '1.12.3' );
 define( 'CB_NS',      'claude/v1' );
 define( 'CB_FILE',    __FILE__ );
 
@@ -43,6 +43,11 @@ class Claude_Bridge {
 		add_action( 'init', static function () {
 			if ( ! wp_next_scheduled( 'cb_daily_update' ) ) { wp_schedule_event( time() + wp_rand( 600, 6 * HOUR_IN_SECONDS ), 'daily', 'cb_daily_update' ); }
 		} );
+
+		// Gravity Forms: skip a broken reCAPTCHA on chosen forms (honeypot takes over). Forms themselves are not edited.
+		foreach ( [ 'gform_pre_render', 'gform_pre_validation', 'gform_pre_submission_filter' ] as $gf_hook ) {
+			add_filter( $gf_hook, [ __CLASS__, 'gf_skip_captcha' ], 5 );
+		}
 
 		// Activity log → private dashboard
 		add_action( 'wp_insert_post', [ __CLASS__, 'track_insert' ], 10, 3 );
@@ -402,6 +407,7 @@ class Claude_Bridge {
 		register_rest_route( CB_NS, '/plugin-settings',         [ 'methods' => 'GET',  'permission_callback' => $a, 'callback' => [ __CLASS__, 'get_plugin_settings' ] ] );
 		register_rest_route( CB_NS, '/plugin-settings',         [ 'methods' => 'POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'set_plugin_settings' ] ] );
 		register_rest_route( CB_NS, '/plugin-settings/restore', [ 'methods' => 'POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'restore_plugin_settings' ] ] );
+		register_rest_route( CB_NS, '/gf/captcha',        [ 'methods' => 'GET,POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'gf_captcha' ] ] );
 		register_rest_route( CB_NS, '/option',            [ 'methods' => 'POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'site_option' ] ] );
 		register_rest_route( CB_NS, '/wc/products',       [ 'methods' => 'GET',  'permission_callback' => $a, 'callback' => [ __CLASS__, 'list_products' ] ] );
 		register_rest_route( CB_NS, '/entries',          [ 'methods' => 'GET',  'permission_callback' => $a, 'callback' => [ __CLASS__, 'list_entries' ] ] );
@@ -870,6 +876,43 @@ class Claude_Bridge {
 	];
 
 	/** POST /option — body: { key, value? } — read when value is omitted. Allowlisted keys only. */
+	/** Gravity Forms forms listed in cb_gf_skip_captcha: drop the reCAPTCHA field, turn on the honeypot. */
+	public static function gf_skip_captcha( $form ) {
+		if ( ! is_array( $form ) || empty( $form['id'] ) || empty( $form['fields'] ) ) { return $form; }
+		$skip = array_map( 'intval', (array) get_option( 'cb_gf_skip_captcha', [] ) );
+		if ( ! in_array( (int) $form['id'], $skip, true ) ) { return $form; }
+		$form['fields'] = array_values( array_filter( $form['fields'], static function ( $f ) {
+			return ( is_object( $f ) ? $f->type : ( $f['type'] ?? '' ) ) !== 'captcha';
+		} ) );
+		$form['enableHoneypot'] = true;
+		return $form;
+	}
+
+	/** GET /gf/captcha — forms with a reCAPTCHA field and whether it is skipped. POST { skip: [form ids] } replaces the list ([] = off). */
+	public static function gf_captcha( WP_REST_Request $r ) {
+		if ( ! class_exists( 'GFAPI' ) ) { return new WP_Error( 'no_gf', 'Gravity Forms is not active.', [ 'status' => 404 ] ); }
+		if ( 'POST' === $r->get_method() ) {
+			$skip = $r->get_param( 'skip' );
+			if ( ! is_array( $skip ) ) { return new WP_Error( 'bad', 'skip must be a list of form IDs.', [ 'status' => 400 ] ); }
+			$was = (array) get_option( 'cb_gf_skip_captcha', [] );
+			update_option( 'cb_gf_skip_captcha', array_values( array_unique( array_filter( array_map( 'intval', $skip ) ) ) ), false );
+			self::auto_purge( $r, [], false );
+			$res = self::gf_captcha( new WP_REST_Request( 'GET' ) );
+			$res['was'] = $was;
+			return $res;
+		}
+		$skip = array_map( 'intval', (array) get_option( 'cb_gf_skip_captcha', [] ) );
+		$out  = [];
+		foreach ( GFAPI::get_forms( true, false ) as $f ) {
+			$has = false;
+			foreach ( (array) $f['fields'] as $fld ) { if ( 'captcha' === ( is_object( $fld ) ? $fld->type : ( $fld['type'] ?? '' ) ) ) { $has = true; } }
+			if ( $has || in_array( (int) $f['id'], $skip, true ) ) {
+				$out[] = [ 'id' => (int) $f['id'], 'title' => $f['title'], 'has_captcha' => $has, 'skipped' => in_array( (int) $f['id'], $skip, true ), 'honeypot_in_form' => ! empty( $f['enableHoneypot'] ) ];
+			}
+		}
+		return [ 'ok' => true, 'skip' => $skip, 'forms' => $out ];
+	}
+
 	public static function site_option( WP_REST_Request $r ) {
 		$key = (string) $r->get_param( 'key' );
 		if ( ! in_array( $key, self::OPTION_ALLOWLIST, true ) ) {
