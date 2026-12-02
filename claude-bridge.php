@@ -3,7 +3,7 @@
  * Plugin Name:  Claude Bridge
  * Plugin URI:   https://adelatya.com
  * Description:  REST API bridge for Claude Code. Token-only or Token+AppPass auth, WAF-safe base64 content, private automatic updates.
- * Version:      1.12.3
+ * Version:      1.12.4
  * Author:       Adel Emad
  * Author URI:   https://adelatya.com
  * License:      GPLv2 or later
@@ -12,7 +12,7 @@
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
-define( 'CB_VERSION', '1.12.3' );
+define( 'CB_VERSION', '1.12.4' );
 define( 'CB_NS',      'claude/v1' );
 define( 'CB_FILE',    __FILE__ );
 
@@ -1469,11 +1469,24 @@ class Claude_Bridge {
 	private static function lead_source( array $j ) {
 		$src = strtolower( trim( (string) ( $j['utm_source'] ?? '' ) ) );
 		$med = strtolower( trim( (string) ( $j['utm_medium'] ?? '' ) ) );
-		if ( ! empty( $j['gclid'] ) || ( in_array( $src, [ 'google', 'adwords', 'googleads' ], true ) && in_array( $med, [ 'cpc', 'ppc', 'paid', 'paidsearch', 'paid_search' ], true ) ) ) { return 'Google Ads'; }
+		$ai  = '/chatgpt|openai|perplexity|claude\.ai|anthropic|gemini|bard\.google|copilot|you\.com|phind|deepseek|meta\.ai|grok|mistral/';
+		if ( ! empty( $j['gclid'] ) || ! empty( $j['gbraid'] ) || ! empty( $j['wbraid'] ) || ( in_array( $src, [ 'google', 'adwords', 'googleads' ], true ) && in_array( $med, [ 'cpc', 'ppc', 'paid', 'paidsearch', 'paid_search' ], true ) ) ) { return 'Google Ads'; }
+		if ( ! empty( $j['msclkid'] ) || ( in_array( $src, [ 'bing', 'microsoft' ], true ) && in_array( $med, [ 'cpc', 'ppc', 'paid', 'paidsearch', 'paid_search' ], true ) ) ) { return 'Microsoft Ads'; }
+		if ( '' !== $src && preg_match( $ai, $src ) ) { return 'AI assistant'; } // ChatGPT & co. tag their links utm_source=chatgpt.com
 		if ( ! empty( $j['fbclid'] ) || in_array( $src, [ 'facebook', 'fb', 'instagram', 'ig', 'meta' ], true ) ) { return 'Facebook / Instagram'; }
-		if ( ! empty( $j['msclkid'] ) || in_array( $src, [ 'bing', 'microsoft' ], true ) ) { return 'Microsoft Ads'; }
 		if ( '' !== $src || ! empty( $j['utm_campaign'] ) ) { return 'Other campaigns'; }
-		return 'Direct / organic';
+		// No campaign tags: use where the visitor came from, when the form saved it ("(direct)" = typed / bookmarked).
+		$ref = null;
+		foreach ( [ 'referrer', 'cfg_referrer', 'landing_referrer', 'first_referrer' ] as $k ) { if ( isset( $j[ $k ] ) && '' !== trim( (string) $j[ $k ] ) ) { $ref = strtolower( trim( (string) $j[ $k ] ) ); break; } }
+		if ( null === $ref ) { return 'Direct / organic'; } // older entries: no referrer saved
+		$host = (string) wp_parse_url( $ref, PHP_URL_HOST );
+		$host = preg_replace( '/^(www\.|m\.|l\.|lm\.)/', '', $host ? $host : $ref );
+		$own  = preg_replace( '/^www\./', '', (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+		if ( '(direct)' === $ref || 'direct' === $ref || '' === $host || $host === $own ) { return 'Direct'; }
+		if ( preg_match( $ai, $host ) ) { return 'AI assistant'; }
+		if ( preg_match( '/(^|\.)(google|bing|duckduckgo|yahoo|ecosia|baidu|yandex|startpage|brave|qwant|aol|ask)\./', $host . '.' ) || 'search.brave.com' === $host ) { return 'Organic search'; }
+		if ( preg_match( '/(^|\.)(facebook|instagram|t\.co|twitter|x\.com|linkedin|lnkd|tiktok|youtube|youtu\.be|pinterest|reddit|threads|snapchat|whatsapp|nextdoor)/', $host ) ) { return 'Social'; }
+		return 'Referral';
 	}
 
 	private static function entry_json( $raw ) {

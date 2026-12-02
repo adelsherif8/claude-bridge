@@ -15,6 +15,13 @@ REST API bridge for Claude Code on WordPress sites with no SSH access.
 
 ## Changelog
 
+### 1.12.4
+- Lead sources: links from ChatGPT and other AI assistants (utm_source=chatgpt.com etc.) now count as
+  "AI assistant" instead of "Other campaigns".
+- When a form saves where the visitor came from (`referrer`, "(direct)" when there was none), leads without
+  campaign tags are split into Organic search, AI assistant, Social, Referral and Direct. Older entries
+  stay "Direct / organic".
+
 ### 1.12.3
 - `/gf/captcha` (GET/POST): lists Gravity Forms that have a reCAPTCHA field. POST `{ "skip": [ids] }`
   makes those forms skip the reCAPTCHA (field hidden, not checked) and turns on Gravity Forms'
