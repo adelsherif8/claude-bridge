@@ -3,7 +3,7 @@
  * Plugin Name:  Claude Bridge
  * Plugin URI:   https://adelatya.com
  * Description:  REST API bridge for Claude Code. Token-only or Token+AppPass auth, WAF-safe base64 content, private automatic updates.
- * Version:      1.12.4
+ * Version:      1.12.5
  * Author:       Adel Emad
  * Author URI:   https://adelatya.com
  * License:      GPLv2 or later
@@ -12,7 +12,7 @@
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
-define( 'CB_VERSION', '1.12.4' );
+define( 'CB_VERSION', '1.12.5' );
 define( 'CB_NS',      'claude/v1' );
 define( 'CB_FILE',    __FILE__ );
 
@@ -407,6 +407,8 @@ class Claude_Bridge {
 		register_rest_route( CB_NS, '/plugin-settings',         [ 'methods' => 'GET',  'permission_callback' => $a, 'callback' => [ __CLASS__, 'get_plugin_settings' ] ] );
 		register_rest_route( CB_NS, '/plugin-settings',         [ 'methods' => 'POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'set_plugin_settings' ] ] );
 		register_rest_route( CB_NS, '/plugin-settings/restore', [ 'methods' => 'POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'restore_plugin_settings' ] ] );
+		register_rest_route( CB_NS, '/changes',           [ 'methods' => 'GET,POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'changes_endpoint' ] ] );
+		register_rest_route( CB_NS, '/changes/delete',    [ 'methods' => 'POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'changes_delete' ] ] );
 		register_rest_route( CB_NS, '/gf/captcha',        [ 'methods' => 'GET,POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'gf_captcha' ] ] );
 		register_rest_route( CB_NS, '/option',            [ 'methods' => 'POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'site_option' ] ] );
 		register_rest_route( CB_NS, '/wc/products',       [ 'methods' => 'GET',  'permission_callback' => $a, 'callback' => [ __CLASS__, 'list_products' ] ] );
@@ -876,6 +878,91 @@ class Claude_Bridge {
 	];
 
 	/** POST /option — body: { key, value? } — read when value is omitted. Allowlisted keys only. */
+	/* ─── Change history: one log per site that every plugin's analytics and every Claude chat share ───
+	   Stored in the option cb_change_log. Plugins read it with cb_get_changes(), write with cb_log_change(); Claude
+	   chats use GET/POST /changes. Entry: id, date (Y-m-d H:i), form ('' = whole site), type (form|landing|website),
+	   title, before, after, details, pages[], source (claude|auto|manual|import), added_by. */
+	const CHANGE_TYPES = [ 'form', 'landing', 'website' ];
+
+	public static function change_clean( array $e ) {
+		$t = static function ( $v, $n ) { return mb_substr( trim( wp_strip_all_tags( (string) $v ) ), 0, $n ); };
+		$date = (string) ( $e['date'] ?? '' );
+		$ts   = $date ? strtotime( $date ) : current_time( 'timestamp' );
+		if ( ! $ts ) { return new WP_Error( 'bad_date', 'date must be like 2026-12-04 or 2026-12-04 14:30' ); }
+		$title = $t( $e['title'] ?? '', 200 );
+		if ( '' === $title ) { return new WP_Error( 'no_title', 'title is required' ); }
+		$type = in_array( $e['type'] ?? '', self::CHANGE_TYPES, true ) ? $e['type'] : ( ( $e['type'] ?? '' ) === 'landing page' ? 'landing' : 'website' );
+		$pages = array_slice( array_values( array_filter( array_map( static function ( $p ) use ( $t ) { return $t( $p, 300 ); }, (array) ( $e['pages'] ?? [] ) ) ) ), 0, 20 );
+		return [
+			'id'       => preg_match( '/^[a-f0-9]{12}$/', (string) ( $e['id'] ?? '' ) ) ? $e['id'] : substr( md5( wp_generate_uuid4() ), 0, 12 ),
+			'date'     => gmdate( 'Y-m-d H:i', $ts ),
+			'form'     => sanitize_key( $e['form'] ?? '' ),
+			'type'     => $type,
+			'title'    => $title,
+			'before'   => $t( $e['before'] ?? '', 4000 ),
+			'after'    => $t( $e['after'] ?? '', 4000 ),
+			'details'  => $t( $e['details'] ?? '', 4000 ),
+			'pages'    => $pages,
+			'source'   => in_array( $e['source'] ?? '', [ 'claude', 'auto', 'manual', 'import' ], true ) ? $e['source'] : 'manual',
+			'added_by' => $t( $e['added_by'] ?? '', 80 ),
+		];
+	}
+
+	/** Add (or replace by id) entries. Skips duplicates of the same day + title + form. Returns the stored entries. */
+	public static function change_add( array $items ) {
+		$log = get_option( 'cb_change_log', [] );
+		if ( ! is_array( $log ) ) { $log = []; }
+		$out = [];
+		foreach ( $items as $e ) {
+			$c = self::change_clean( (array) $e );
+			if ( is_wp_error( $c ) ) { return $c; }
+			$dup = false;
+			foreach ( $log as $i => $x ) {
+				if ( $x['id'] === $c['id'] ) { $log[ $i ] = $c; $dup = true; break; }
+				if ( substr( $x['date'], 0, 10 ) === substr( $c['date'], 0, 10 ) && strtolower( $x['title'] ) === strtolower( $c['title'] ) && $x['form'] === $c['form'] ) { $dup = true; $c = $x; break; }
+			}
+			if ( ! $dup ) { $log[] = $c; }
+			$out[] = $c;
+		}
+		usort( $log, static function ( $a, $b ) { return strcmp( $b['date'], $a['date'] ); } );
+		update_option( 'cb_change_log', array_slice( $log, 0, 3000 ), false );
+		return $out;
+	}
+
+	/** Entries, newest first. $args: form (also returns whole-site entries), type, from, to (Y-m-d). */
+	public static function change_list( array $args = [] ) {
+		$log  = get_option( 'cb_change_log', [] );
+		$form = sanitize_key( $args['form'] ?? '' );
+		return array_values( array_filter( is_array( $log ) ? $log : [], static function ( $x ) use ( $args, $form ) {
+			if ( $form && $x['form'] && $x['form'] !== $form ) { return false; }
+			if ( ! empty( $args['type'] ) && $x['type'] !== $args['type'] ) { return false; }
+			if ( ! empty( $args['from'] ) && substr( $x['date'], 0, 10 ) < $args['from'] ) { return false; }
+			if ( ! empty( $args['to'] ) && substr( $x['date'], 0, 10 ) > $args['to'] ) { return false; }
+			return true;
+		} ) );
+	}
+
+	/** GET /changes?form=&type=&from=&to=  ·  POST /changes { entry } or { items: [entries] } */
+	public static function changes_endpoint( WP_REST_Request $r ) {
+		if ( 'POST' === $r->get_method() ) {
+			$items = $r->get_param( 'items' );
+			$items = is_array( $items ) ? array_slice( $items, 0, 500 ) : [ $r->get_params() ];
+			$res   = self::change_add( $items );
+			return is_wp_error( $res ) ? $res : [ 'ok' => true, 'saved' => $res, 'total' => count( (array) get_option( 'cb_change_log', [] ) ) ];
+		}
+		return [ 'ok' => true, 'changes' => self::change_list( [ 'form' => $r->get_param( 'form' ), 'type' => $r->get_param( 'type' ), 'from' => $r->get_param( 'from' ), 'to' => $r->get_param( 'to' ) ] ) ];
+	}
+
+	/** POST /changes/delete { id } */
+	public static function changes_delete( WP_REST_Request $r ) {
+		$id  = (string) $r->get_param( 'id' );
+		$log = (array) get_option( 'cb_change_log', [] );
+		$new = array_values( array_filter( $log, static function ( $x ) use ( $id ) { return ( $x['id'] ?? '' ) !== $id; } ) );
+		if ( count( $new ) === count( $log ) ) { return new WP_Error( 'not_found', 'No change with that id', [ 'status' => 404 ] ); }
+		update_option( 'cb_change_log', $new, false );
+		return [ 'ok' => true, 'deleted' => $id ];
+	}
+
 	/** Gravity Forms forms listed in cb_gf_skip_captcha: drop the reCAPTCHA field, turn on the honeypot. */
 	public static function gf_skip_captcha( $form ) {
 		if ( ! is_array( $form ) || empty( $form['id'] ) || empty( $form['fields'] ) ) { return $form; }
@@ -2988,3 +3075,16 @@ class Claude_Bridge {
 }
 
 Claude_Bridge::init();
+
+/* Public helpers for other plugins (form analytics): read and write the shared change history.
+   Plugins should check function_exists() so they still work on a site without Claude Bridge. */
+if ( ! function_exists( 'cb_get_changes' ) ) {
+	function cb_get_changes( array $args = [] ) { return Claude_Bridge::change_list( $args ); }
+}
+if ( ! function_exists( 'cb_log_change' ) ) {
+	/** @return array|WP_Error the stored entry */
+	function cb_log_change( array $entry ) { $r = Claude_Bridge::change_add( [ $entry ] ); return is_wp_error( $r ) ? $r : $r[0]; }
+}
+if ( ! function_exists( 'cb_delete_change' ) ) {
+	function cb_delete_change( $id ) { $r = new WP_REST_Request( 'POST' ); $r->set_param( 'id', (string) $id ); return Claude_Bridge::changes_delete( $r ); }
+}

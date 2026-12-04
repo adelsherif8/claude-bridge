@@ -15,6 +15,12 @@ REST API bridge for Claude Code on WordPress sites with no SSH access.
 
 ## Changelog
 
+### 1.12.5
+- Shared change history per site (option `cb_change_log`): `GET/POST /changes`, `POST /changes/delete`, and
+  PHP helpers `cb_get_changes()`, `cb_log_change()`, `cb_delete_change()` for form plugins' analytics pages.
+  Entries: date, form ('' = whole site), type (form | landing | website), title, before, after, details, pages,
+  source (claude | auto | manual | import). Duplicates (same day + title + form) are skipped.
+
 ### 1.12.4
 - Lead sources: links from ChatGPT and other AI assistants (utm_source=chatgpt.com etc.) now count as
   "AI assistant" instead of "Other campaigns".
