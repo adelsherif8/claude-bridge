@@ -3,7 +3,7 @@
  * Plugin Name:  Claude Bridge
  * Plugin URI:   https://adelatya.com
  * Description:  REST API bridge for Claude Code. Token-only or Token+AppPass auth, WAF-safe base64 content, private automatic updates.
- * Version:      1.12.5
+ * Version:      1.13.0
  * Author:       Adel Emad
  * Author URI:   https://adelatya.com
  * License:      GPLv2 or later
@@ -12,7 +12,7 @@
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
-define( 'CB_VERSION', '1.12.5' );
+define( 'CB_VERSION', '1.13.0' );
 define( 'CB_NS',      'claude/v1' );
 define( 'CB_FILE',    __FILE__ );
 
@@ -407,6 +407,10 @@ class Claude_Bridge {
 		register_rest_route( CB_NS, '/plugin-settings',         [ 'methods' => 'GET',  'permission_callback' => $a, 'callback' => [ __CLASS__, 'get_plugin_settings' ] ] );
 		register_rest_route( CB_NS, '/plugin-settings',         [ 'methods' => 'POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'set_plugin_settings' ] ] );
 		register_rest_route( CB_NS, '/plugin-settings/restore', [ 'methods' => 'POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'restore_plugin_settings' ] ] );
+		register_rest_route( CB_NS, '/t',                 [ 'methods' => 'POST', 'permission_callback' => '__return_true', 'callback' => [ 'CB_Visits', 'ingest' ] ] );
+		register_rest_route( CB_NS, '/sessions',          [ 'methods' => 'GET',  'permission_callback' => $a, 'callback' => [ 'CB_Visits', 'sessions' ] ] );
+		register_rest_route( CB_NS, '/pageviews',         [ 'methods' => 'GET',  'permission_callback' => $a, 'callback' => [ 'CB_Visits', 'pageviews' ] ] );
+		register_rest_route( CB_NS, '/tracking',          [ 'methods' => 'GET,POST', 'permission_callback' => $a, 'callback' => [ 'CB_Visits', 'tracking' ] ] );
 		register_rest_route( CB_NS, '/changes',           [ 'methods' => 'GET,POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'changes_endpoint' ] ] );
 		register_rest_route( CB_NS, '/changes/delete',    [ 'methods' => 'POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'changes_delete' ] ] );
 		register_rest_route( CB_NS, '/gf/captcha',        [ 'methods' => 'GET,POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'gf_captcha' ] ] );
@@ -3075,6 +3079,7 @@ class Claude_Bridge {
 }
 
 Claude_Bridge::init();
+require_once __DIR__ . '/includes-visit-tracker.php';
 
 /* Public helpers for other plugins (form analytics): read and write the shared change history.
    Plugins should check function_exists() so they still work on a site without Claude Bridge. */

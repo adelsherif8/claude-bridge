@@ -15,6 +15,15 @@ REST API bridge for Claude Code on WordPress sites with no SSH access.
 
 ## Changelog
 
+### 1.13.0
+- Visit tracker shared by every form plugin (off until `POST /tracking {"on":true}`): table `cb_events`, page views on
+  every page, `window.cbTrack()` / `window.cbSid()` for form steps, answers, errors, spam and versions, PHP
+  `cb_track_event()` for submissions (entry id + GHL contact id). Every event carries the visit's landing page, referrer,
+  UTMs, click ids and device. No IP, user agent, cookies, names, emails or phones; anything that looks like an email or
+  phone is stripped; own-site requests only; daily and per-visit caps; 18-month retention.
+- Reports: `GET /sessions` (one row per visit that saw a form, Eastern time) and `GET /pageviews` (views, visits,
+  entrances, bounce rate per page).
+
 ### 1.12.5
 - Shared change history per site (option `cb_change_log`): `GET/POST /changes`, `POST /changes/delete`, and
   PHP helpers `cb_get_changes()`, `cb_log_change()`, `cb_delete_change()` for form plugins' analytics pages.
