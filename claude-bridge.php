@@ -3,7 +3,7 @@
  * Plugin Name:  Claude Bridge
  * Plugin URI:   https://adelatya.com
  * Description:  REST API bridge for Claude Code. Token-only or Token+AppPass auth, WAF-safe base64 content, private automatic updates.
- * Version:      1.13.0
+ * Version:      1.14.0
  * Author:       Adel Emad
  * Author URI:   https://adelatya.com
  * License:      GPLv2 or later
@@ -12,7 +12,7 @@
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
-define( 'CB_VERSION', '1.13.0' );
+define( 'CB_VERSION', '1.14.0' );
 define( 'CB_NS',      'claude/v1' );
 define( 'CB_FILE',    __FILE__ );
 
@@ -70,6 +70,11 @@ class Claude_Bridge {
 		add_filter( 'delete_post_metadata', [ __CLASS__, 'guard_delete' ], 10, 3 );
 		add_action( 'elementor/document/before_save', [ __CLASS__, 'guard_elementor' ], 10, 2 );
 		add_action( 'admin_notices',     [ __CLASS__, 'guard_notice' ] );
+
+		// HTML lock — refuses saves that would break hand-written HTML in classic pages (opt-in per page via /lock)
+		add_filter( 'wp_insert_post_data',       [ __CLASS__, 'lock_save' ], 999, 2 );
+		add_filter( 'user_can_richedit',         [ __CLASS__, 'lock_richedit' ] );
+		add_filter( 'use_block_editor_for_post', [ __CLASS__, 'lock_block_editor' ], 10, 2 );
 	}
 
 	/* ─── page guard ─── */
@@ -244,6 +249,105 @@ class Claude_Bridge {
 		}
 		update_option( self::OPT_GUARD, $g, false );
 		return [ 'ok' => true, 'guarded' => self::guard_list() ];
+	}
+
+	/* ─── HTML lock: classic (non-Elementor) pages whose content is hand-written HTML ───
+	   The WordPress visual editor and kses (users without unfiltered_html) rewrite that HTML on save:
+	   they drop <svg>, <script> and <style>, escape closing tags (&lt;/a&gt;) and unbalance <div>s.
+	   A locked page loses the visual editor, and any save that would do that damage is refused
+	   (the stored content is kept). Text edits made in the Code/Text editor still save normally. */
+
+	const OPT_LOCK = 'claude_bridge_locked_pages';   // [ page_id => 1 ], empty unless set via POST /lock
+
+	public static function is_locked( $id ) {
+		$l = get_option( self::OPT_LOCK, [] );
+		return $id && is_array( $l ) && isset( $l[ (int) $id ] );
+	}
+
+	/** Counts that must not go down (or, for damage markers, up) between the stored and the new content. */
+	private static function html_profile( $c ) {
+		$c     = (string) $c;
+		$style = 0;
+		if ( preg_match_all( '#<style\b[^>]*>(.*?)</style>#is', $c, $m ) ) {
+			foreach ( $m[1] as $css ) { if ( preg_match( '#<br\s*/?>|</?p>#i', $css ) ) { $style++; } }
+		}
+		return [
+			'svg'      => preg_match_all( '#<svg\b#i', $c ),
+			'script'   => preg_match_all( '#<script\b#i', $c ),
+			'style'    => preg_match_all( '#<style\b#i', $c ),
+			'escaped'  => preg_match_all( '#&lt;/?(a|div|span|button|section|p|li|svg|path|script|style)\b#i', $c ),
+			'brokencss'=> $style,
+			'divdiff'  => preg_match_all( '#<div\b#i', $c ) - preg_match_all( '#</div\s*>#i', $c ),
+		];
+	}
+
+	/** Why saving $new over $old would damage a locked page, or '' when it is safe. */
+	public static function lock_problem( $old, $new ) {
+		$a = self::html_profile( $old );
+		$b = self::html_profile( $new );
+		$why = [];
+		foreach ( [ 'svg' => 'icons (<svg>)', 'script' => 'scripts (<script>)', 'style' => 'style blocks (<style>)' ] as $k => $label ) {
+			if ( $b[ $k ] < $a[ $k ] ) { $why[] = ( $a[ $k ] - $b[ $k ] ) . ' ' . $label . ' would be removed'; }
+		}
+		if ( $b['escaped'] > $a['escaped'] )     { $why[] = 'tags would be turned into visible text (e.g. &lt;/a&gt;)'; }
+		if ( $b['brokencss'] > $a['brokencss'] ) { $why[] = 'line breaks would be inserted inside the CSS'; }
+		if ( $b['divdiff'] !== $a['divdiff'] )   { $why[] = 'opening and closing <div> tags would no longer match'; }
+		return implode( '; ', $why );
+	}
+
+	/** wp_insert_post_data: refuse a damaging save of a locked page by keeping the stored content. */
+	public static function lock_save( $data, $postarr ) {
+		$id = (int) ( $postarr['ID'] ?? 0 );
+		if ( ! $id || ! self::is_locked( $id ) || ( $data['post_type'] ?? '' ) === 'revision' ) { return $data; }
+		$old = get_post( $id );
+		if ( ! $old ) { return $data; }
+		$new = wp_unslash( (string) $data['post_content'] );
+		if ( $new === $old->post_content ) { return $data; }
+		$why = self::lock_problem( $old->post_content, $new );
+		self::guard_log( $id, 'post_content', $why ? 'blocked' : 'allowed', $why );
+		if ( $why ) {
+			$data['post_content'] = wp_slash( $old->post_content );
+			$msg = 'Content not saved: “' . get_the_title( $id ) . '” is a protected HTML page and this save would break it (' . $why . '). Edit it in the Code/Text editor, or ask your developer.';
+			if ( get_current_user_id() ) { set_transient( 'cb_guard_notice_' . get_current_user_id(), $msg, 300 ); }
+			self::queue( $old, 'edited', [ $msg ] );
+		}
+		return $data;
+	}
+
+	/** Locked pages open in the plain Code/Text editor only: no visual editor, no block editor. */
+	private static function editing_locked_page() {
+		global $post;
+		$id = $post->ID ?? (int) ( $_GET['post'] ?? $_POST['post_ID'] ?? 0 );
+		return self::is_locked( $id );
+	}
+	public static function lock_richedit( $can )         { return self::editing_locked_page() ? false : $can; }
+	public static function lock_block_editor( $use, $p ) { return ( $p && self::is_locked( $p->ID ) ) ? false : $use; }
+
+	/** GET /lock — locked pages and their current HTML profile. */
+	public static function lock_list() {
+		$out = [];
+		foreach ( array_keys( (array) get_option( self::OPT_LOCK, [] ) ) as $id ) {
+			$p = get_post( (int) $id );
+			$out[] = [ 'id' => (int) $id, 'title' => $p ? $p->post_title : '(missing)', 'link' => get_permalink( $id ), 'profile' => $p ? self::html_profile( $p->post_content ) : null ];
+		}
+		return $out;
+	}
+
+	/** POST /lock — body: { add: [ids], remove: [ids] } */
+	public static function lock_set( WP_REST_Request $r ) {
+		$l = (array) get_option( self::OPT_LOCK, [] );
+		foreach ( (array) $r->get_param( 'remove' ) as $id ) { unset( $l[ (int) $id ] ); }
+		foreach ( (array) $r->get_param( 'add' ) as $id ) { if ( get_post( (int) $id ) ) { $l[ (int) $id ] = 1; } }
+		update_option( self::OPT_LOCK, $l, false );
+		return [ 'ok' => true, 'locked' => self::lock_list() ];
+	}
+
+	/** GET /revision/{id} — the stored content of one revision of a page. Read-only. */
+	public static function get_revision( WP_REST_Request $r ) {
+		$x = get_post( (int) $r['id'] );
+		if ( ! $x || 'revision' !== $x->post_type || 'page' !== get_post_type( $x->post_parent ) ) { return new WP_Error( 'not_found', 'Revision not found.', [ 'status' => 404 ] ); }
+		$a = get_userdata( (int) $x->post_author );
+		return [ 'id' => $x->ID, 'parent' => $x->post_parent, 'modified' => $x->post_modified, 'author' => $a ? $a->user_login : '(none)', 'profile' => self::html_profile( $x->post_content ), 'content' => $x->post_content ];
 	}
 
 	/* ─── purge button ─── */
@@ -424,6 +528,9 @@ class Claude_Bridge {
 		register_rest_route( CB_NS, '/guard',             [ 'methods' => 'GET',  'permission_callback' => $a, 'callback' => [ __CLASS__, 'guard_list' ] ] );
 		register_rest_route( CB_NS, '/guard',             [ 'methods' => 'POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'guard_save' ] ] );
 		register_rest_route( CB_NS, '/guard/log',         [ 'methods' => 'GET',  'permission_callback' => $a, 'callback' => [ __CLASS__, 'guard_log_list' ] ] );
+		register_rest_route( CB_NS, '/lock',              [ 'methods' => 'GET',  'permission_callback' => $a, 'callback' => [ __CLASS__, 'lock_list' ] ] );
+		register_rest_route( CB_NS, '/lock',              [ 'methods' => 'POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'lock_set' ] ] );
+		register_rest_route( CB_NS, '/revision/(?P<id>\d+)', [ 'methods' => 'GET', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'get_revision' ] ] );
 		register_rest_route( CB_NS, '/history/(?P<id>\d+)', [ 'methods' => 'GET', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'page_history' ] ] );
 		register_rest_route( CB_NS, '/plugins',          [ 'methods' => 'GET',  'permission_callback' => $a, 'callback' => [ __CLASS__, 'own_plugins' ] ] );
 		register_rest_route( CB_NS, '/plugins/update',   [ 'methods' => 'POST', 'permission_callback' => $a, 'callback' => [ __CLASS__, 'update_own_plugins' ] ] );
@@ -504,8 +611,9 @@ class Claude_Bridge {
 		$p  = get_post( $id );
 		if ( ! $p || $p->post_type !== 'page' ) { return new WP_Error( 'not_found', 'Page not found.', [ 'status' => 404 ] ); }
 		$args = [ 'ID' => $id ];
-		$c = self::content( $r );
-		if ( $c !== '' )                         { $args['post_content'] = $c; }
+		$c = self::content( $r, self::is_locked( $id ) );
+		// wp_update_post unslashes: a locked page's raw HTML/JS must keep its backslashes.
+		if ( $c !== '' )                         { $args['post_content'] = self::is_locked( $id ) ? wp_slash( $c ) : $c; }
 		if ( $r->get_param( 'title' ) )          { $args['post_title']  = sanitize_text_field( $r->get_param( 'title' ) ); }
 		if ( $r->get_param( 'status' ) )         { $args['post_status'] = self::safe_status( $r->get_param( 'status' ) ); }
 		if ( $r->get_param( 'slug' ) )            { $args['post_name']   = sanitize_title( $r->get_param( 'slug' ) ); }
@@ -520,11 +628,11 @@ class Claude_Bridge {
 		$title    = sanitize_text_field( $r->get_param( 'title' ) );
 		$slug     = sanitize_title( $r->get_param( 'slug' ) ?: $title );
 		$status   = self::safe_status( $r->get_param( 'status' ) );
-		$c        = self::content( $r );
 		if ( ! $title ) { return new WP_Error( 'missing', 'title is required.', [ 'status' => 400 ] ); }
 		$existing = get_page_by_path( $slug, OBJECT, 'page' );
+		$c        = self::content( $r, $existing && self::is_locked( $existing->ID ) );
 		if ( $existing ) {
-			$args = [ 'ID' => $existing->ID, 'post_title' => $title, 'post_content' => $c, 'post_status' => $status ];
+			$args = [ 'ID' => $existing->ID, 'post_title' => $title, 'post_content' => self::is_locked( $existing->ID ) ? wp_slash( $c ) : $c, 'post_status' => $status ];
 			self::silently( static function () use ( $args ) { return wp_update_post( $args ); } );
 			return [ 'ok' => true, 'action' => 'updated', 'id' => $existing->ID, 'slug' => $slug, 'status' => $status, 'edit' => admin_url( 'post.php?post=' . $existing->ID . '&action=edit' ), 'link' => get_permalink( $existing->ID ), 'purged' => self::auto_purge( $r, [ $existing->ID ] ) ];
 		}
@@ -2476,13 +2584,15 @@ class Claude_Bridge {
 	 * Accepts HTML as base64 in content_b64 (bypasses WAF XSS detection),
 	 * or falls back to raw content param.
 	 */
-	private static function content( WP_REST_Request $r ) {
+	private static function content( WP_REST_Request $r, $raw = false ) {
+		// $raw: the target is a locked HTML page, whose icons/scripts kses would strip (and the lock then refuse).
+		$clean = $raw ? static function ( $h ) { return (string) $h; } : 'wp_kses_post';
 		$b64 = $r->get_param( 'content_b64' );
 		if ( $b64 ) {
 			$decoded = base64_decode( $b64, true );
-			return $decoded !== false ? wp_kses_post( $decoded ) : '';
+			return $decoded !== false ? $clean( $decoded ) : '';
 		}
-		return wp_kses_post( $r->get_param( 'content' ) ?: '' );
+		return $clean( $r->get_param( 'content' ) ?: '' );
 	}
 
 	private static function safe_status( $s ) {
