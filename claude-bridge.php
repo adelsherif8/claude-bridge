@@ -3071,6 +3071,11 @@ class Claude_Bridge {
 				echo '<div class="notice notice-info"><p>Already on the latest version.</p></div>';
 			}
 		}
+		if ( isset( $_POST['cb_tracking_set'] ) && check_admin_referer( 'cb_tracking_set' ) && current_user_can( 'manage_options' ) ) {
+			update_option( 'cb_tracking', '1' === $_POST['cb_tracking_set'] ? '1' : '0', false );
+			if ( class_exists( 'CB_Visits' ) ) { CB_Visits::maybe_install(); }
+			echo '<div class="notice notice-success"><p>Visit tracking ' . ( '1' === $_POST['cb_tracking_set'] ? 'switched on' : 'switched off' ) . '. Clear the page cache so visitors get the tracker.</p></div>';
+		}
 		if ( isset( $_POST['cb_regen'] ) && check_admin_referer( 'cb_regen' ) ) {
 			update_option( self::OPT_TOKEN, wp_generate_password( 40, false, false ), false );
 			echo '<div class="notice notice-success"><p>Token regenerated.</p></div>';
@@ -3099,6 +3104,15 @@ class Claude_Bridge {
 		<?php endif; ?>
 
 		<table class="form-table" style="max-width:820px">
+		<table class="form-table" style="max-width:820px">
+		<tr><th style="width:160px">Visit tracking</th><td>
+			<?php $cb_trk = '1' === get_option( 'cb_tracking', '0' ); ?>
+			<form method="post" style="display:inline"><?php wp_nonce_field( 'cb_tracking_set' ); ?>
+				<strong><?php echo $cb_trk ? 'On' : 'Off'; ?></strong>
+				<button class="button" name="cb_tracking_set" value="<?php echo $cb_trk ? '0' : '1'; ?>" style="margin-left:8px"><?php echo $cb_trk ? 'Switch off' : 'Switch on'; ?></button>
+			</form>
+			<p class="description">Page views and form steps for the dashboard. No names, emails, phones, IPs or cookies.</p>
+		</td></tr>
 		<tr><th style="width:160px">Cache</th><td>
 			<a class="button button-primary" href="<?php echo esc_url( self::purge_url() ); ?>">⟳ Purge cache now</a>
 			<span style="color:#666;margin-left:10px">Clears every cache on this site, then checks whether the page is served fresh.</span>
