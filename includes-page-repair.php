@@ -316,18 +316,21 @@ class CB_Page_Repair {
 		ob_start( [ __CLASS__, 'clean' ] );
 	}
 
+	/**
+	 * Only touches <link rel="stylesheet"> tags that point at this site's /wp-content/*.css files
+	 * that no longer exist (any scheme, with or without a stray trailing dot on the host): those
+	 * links are dropped. Nothing else in the page is changed, so SEO output (titles, meta, schema,
+	 * icons, canonical) stays exactly as the site's SEO plugin prints it.
+	 */
 	public static function clean( $html ) {
 		if ( false === stripos( $html, '</head>' ) ) { return $html; }
 		$host = preg_quote( rtrim( (string) wp_parse_url( home_url(), PHP_URL_HOST ), '.' ), '#' );
-		$out  = preg_replace( '#(//|\\\\/\\\\/)(' . $host . ')\.(?=/|\\\\/)#i', '$1$2', $html );
-		if ( null !== $out && is_ssl() ) { $out = preg_replace( '#(\s(?:src|href)=["\'])http://(?=' . $host . '/)#i', '$1https://', $out ); }
-		if ( null === $out ) { return $html; }
-		$out2 = preg_replace_callback( '#<link\b[^>]*>\s*#i', static function ( $m ) use ( $host ) {
-			if ( ! preg_match( '#\brel=["\']stylesheet["\']#i', $m[0] ) || ! preg_match( '#\bhref=["\'](?:https?:)?//' . $host . '(/wp-content/[^"\'?\#]+\.css)#i', $m[0], $u ) ) { return $m[0]; }
+		$out  = preg_replace_callback( '#<link\b[^>]*>[ \t]*\r?\n?#i', static function ( $m ) use ( $host ) {
+			if ( ! preg_match( '#\brel=["\']stylesheet["\']#i', $m[0] ) || ! preg_match( '#\bhref=["\'](?:https?:)?//' . $host . '\.?(/wp-content/[^"\'?\#]+\.css)#i', $m[0], $u ) ) { return $m[0]; }
 			$rel = substr( rawurldecode( $u[1] ), strlen( '/wp-content' ) );
 			return ( false === strpos( $rel, '..' ) && ! file_exists( WP_CONTENT_DIR . $rel ) ) ? '' : $m[0];
-		}, $out );
-		return null === $out2 ? $out : $out2;
+		}, $html );
+		return null === $out ? $html : $out;
 	}
 }
 CB_Page_Repair::init();

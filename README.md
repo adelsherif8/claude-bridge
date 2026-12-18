@@ -15,6 +15,10 @@ REST API bridge for Claude Code on WordPress sites with no SSH access.
 
 ## Changelog
 
+### 1.15.1
+- Clean head now only drops `<link rel="stylesheet">` tags for this site's CSS files that no longer exist. It no longer
+  rewrites any other address, so SEO tags (meta, schema, icons) are left exactly as the SEO plugin prints them.
+
 ### 1.15.0
 - Page repair (off until `POST /repair {"add":[ids]}`): a save is never refused. When the editor strips icons/scripts,
   escapes tags or unbalances the layout of hand-built page code, the last healthy copy is used and the words, links and
