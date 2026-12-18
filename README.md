@@ -15,6 +15,13 @@ REST API bridge for Claude Code on WordPress sites with no SSH access.
 
 ## Changelog
 
+### 1.15.0
+- Page repair (off until `POST /repair {"add":[ids]}`): a save is never refused. When the editor strips icons/scripts,
+  escapes tags or unbalances the layout of hand-built page code, the last healthy copy is used and the words, links and
+  images the person changed are carried into it. `GET /repair` lists pages; `{"test":{"id","layout"}}` is a dry run.
+- Clean head (off until `POST /repair {"clean_head":true}`): corrects own assets on http or a trailing-dot host and drops
+  links to stylesheets that no longer exist.
+
 ### 1.13.0
 - Visit tracker shared by every form plugin (off until `POST /tracking {"on":true}`): table `cb_events`, page views on
   every page, `window.cbTrack()` / `window.cbSid()` for form steps, answers, errors, spam and versions, PHP

@@ -3,7 +3,7 @@
  * Plugin Name:  Claude Bridge
  * Plugin URI:   https://adelatya.com
  * Description:  REST API bridge for Claude Code. Token-only or Token+AppPass auth, WAF-safe base64 content, private automatic updates.
- * Version:      1.14.1
+ * Version:      1.15.0
  * Author:       Adel Emad
  * Author URI:   https://adelatya.com
  * License:      GPLv2 or later
@@ -12,7 +12,7 @@
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
-define( 'CB_VERSION', '1.14.1' );
+define( 'CB_VERSION', '1.15.0' );
 define( 'CB_NS',      'claude/v1' );
 define( 'CB_FILE',    __FILE__ );
 
@@ -3204,6 +3204,7 @@ class Claude_Bridge {
 
 Claude_Bridge::init();
 require_once __DIR__ . '/includes-visit-tracker.php';
+require_once __DIR__ . '/includes-page-repair.php';
 
 /* Public helpers for other plugins (form analytics): read and write the shared change history.
    Plugins should check function_exists() so they still work on a site without Claude Bridge. */
