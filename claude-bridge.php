@@ -3,7 +3,7 @@
  * Plugin Name:  Claude Bridge
  * Plugin URI:   https://adelatya.com
  * Description:  REST API bridge for Claude Code. Token-only or Token+AppPass auth, WAF-safe base64 content, private automatic updates.
- * Version:      1.15.1
+ * Version:      1.16.0
  * Author:       Adel Emad
  * Author URI:   https://adelatya.com
  * License:      GPLv2 or later
@@ -12,7 +12,7 @@
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
-define( 'CB_VERSION', '1.15.1' );
+define( 'CB_VERSION', '1.16.0' );
 define( 'CB_NS',      'claude/v1' );
 define( 'CB_FILE',    __FILE__ );
 
@@ -40,6 +40,8 @@ class Claude_Bridge {
 		// Our own daily update check, so updating doesn't depend on WordPress's own check
 		// (which gives up when the host can't reach wordpress.org).
 		add_action( 'cb_daily_update', [ __CLASS__, 'cron_self_update' ] );
+		// Work log: every page published for the first time is recorded as billable work (one entry per page, ever).
+		add_action( 'transition_post_status', [ __CLASS__, 'log_new_page' ], 10, 3 );
 		add_action( 'init', static function () {
 			if ( ! wp_next_scheduled( 'cb_daily_update' ) ) { wp_schedule_event( time() + wp_rand( 600, 6 * HOUR_IN_SECONDS ), 'daily', 'cb_daily_update' ); }
 		} );
@@ -995,6 +997,23 @@ class Claude_Bridge {
 	   chats use GET/POST /changes. Entry: id, date (Y-m-d H:i), form ('' = whole site), type (form|landing|website),
 	   title, before, after, details, pages[], source (claude|auto|manual|import), added_by. */
 	const CHANGE_TYPES = [ 'form', 'landing', 'website' ];
+	/* Work log (for billing): work = page | form | site, items = names of the pages / forms, billed = '' (not yet),
+	   a date (billed that day) or 'skip' (not billable). Pages published for the first time are logged automatically. */
+	const WORK_KINDS = [ 'page', 'form', 'site' ];
+
+	public static function log_new_page( $new, $old, $post ) {
+		if ( 'publish' !== $new || 'publish' === $old || ! $post || 'page' !== $post->post_type ) { return; }
+		if ( wp_is_post_revision( $post ) || get_post_meta( $post->ID, '_cb_work_logged', true ) ) { return; }
+		update_post_meta( $post->ID, '_cb_work_logged', current_time( 'mysql' ) );
+		$title = trim( wp_strip_all_tags( get_the_title( $post ) ) );
+		$path  = wp_parse_url( get_permalink( $post ), PHP_URL_PATH ) ?: '/';
+		self::change_add( [ [
+			'type'  => 'landing', 'title' => 'New page published: ' . ( '' !== $title ? $title : $path ),
+			'pages' => [ $path ], 'source' => 'auto', 'work' => 'page', 'items' => [ '' !== $title ? $title : $path ],
+			'details' => 'Recorded automatically when the page was first published.',
+		] ] );
+	}
+
 
 	public static function change_clean( array $e ) {
 		$t = static function ( $v, $n ) { return mb_substr( trim( wp_strip_all_tags( (string) $v ) ), 0, $n ); };
@@ -1017,6 +1036,9 @@ class Claude_Bridge {
 			'pages'    => $pages,
 			'source'   => in_array( $e['source'] ?? '', [ 'claude', 'auto', 'manual', 'import' ], true ) ? $e['source'] : 'manual',
 			'added_by' => $t( $e['added_by'] ?? '', 80 ),
+			'work'     => in_array( $e['work'] ?? '', self::WORK_KINDS, true ) ? $e['work'] : '',
+			'items'    => array_slice( array_values( array_filter( array_map( static function ( $p ) use ( $t ) { return $t( $p, 120 ); }, (array) ( $e['items'] ?? [] ) ) ) ), 0, 60 ),
+			'billed'   => preg_match( '/^(\d{4}-\d{2}-\d{2}|skip)$/', (string) ( $e['billed'] ?? '' ) ) ? $e['billed'] : '',
 		];
 	}
 
