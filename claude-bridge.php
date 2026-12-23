@@ -3,7 +3,7 @@
  * Plugin Name:  Claude Bridge
  * Plugin URI:   https://adelatya.com
  * Description:  REST API bridge for Claude Code. Token-only or Token+AppPass auth, WAF-safe base64 content, private automatic updates.
- * Version:      1.16.0
+ * Version:      1.16.2
  * Author:       Adel Emad
  * Author URI:   https://adelatya.com
  * License:      GPLv2 or later
@@ -12,7 +12,7 @@
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
-define( 'CB_VERSION', '1.16.0' );
+define( 'CB_VERSION', '1.16.2' );
 define( 'CB_NS',      'claude/v1' );
 define( 'CB_FILE',    __FILE__ );
 
@@ -56,6 +56,9 @@ class Claude_Bridge {
 		add_action( 'post_updated',   [ __CLASS__, 'track_update' ], 10, 3 );
 		add_action( 'elementor/document/after_save', [ __CLASS__, 'track_elementor' ], 10, 1 );
 		add_action( 'shutdown',       [ __CLASS__, 'flush_log' ], 100 );
+
+		// Elementor deletes every style file on each cache clear and plugin update; keep them until they are rewritten.
+		add_filter( 'wp_delete_file', [ __CLASS__, 'keep_elementor_css' ], 99 );
 
 		// 301 redirects managed via /redirects
 		add_action( 'template_redirect', [ __CLASS__, 'do_redirects' ], 0 );
@@ -840,6 +843,22 @@ class Claude_Bridge {
 		$manager->save_conditions( $id, $parsed );
 		if ( method_exists( $manager, 'get_cache' ) ) { $manager->get_cache()->regenerate(); }
 		return (array) get_post_meta( $id, '_elementor_conditions', true );
+	}
+
+	/**
+	 * Elementor's clear_cache() deletes all generated CSS files, and they only come back when a page
+	 * is rendered. Anyone loading a page in between gets a 404 for the header and footer styles.
+	 * Leave the files on disk: clear_cache() still drops the records that say they are current, so the
+	 * next render writes fresh CSS over the same file name. Any other file deletion is untouched.
+	 */
+	public static function keep_elementor_css( $file ) {
+		if ( ! is_string( $file ) || '.css' !== substr( $file, -4 ) ) { return $file; }
+		$path = str_replace( '\\', '/', $file );
+		if ( false === strpos( $path, '/elementor/css/' ) ) { return $file; }
+		foreach ( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 8 ) as $f ) { // phpcs:ignore
+			if ( 'clear_cache' === $f['function'] && 0 === strpos( $f['class'] ?? '', 'Elementor\\' ) ) { return ''; }
+		}
+		return $file;
 	}
 
 	/** Drop generated CSS for one template so the new layout actually renders. */
@@ -2250,7 +2269,14 @@ class Claude_Bridge {
 
 			'elementor_css' => static function () use ( $ids ) {
 				if ( ! class_exists( '\Elementor\Plugin' ) ) { return null; }
-				foreach ( $ids as $id ) { delete_post_meta( $id, '_elementor_css' ); }
+				// A page's own styles live in its own file, so an edited page only needs its own records
+				// dropped. Templates show up on many pages, and a purge with no IDs means everything.
+				$shared = ! $ids;
+				foreach ( $ids as $id ) {
+					foreach ( [ '_elementor_css', '_elementor_element_cache', '_elementor_page_assets' ] as $k ) { delete_post_meta( $id, $k ); }
+					if ( 'elementor_library' === get_post_type( $id ) ) { $shared = true; }
+				}
+				if ( ! $shared ) { return true; }
 				$fm = \Elementor\Plugin::$instance->files_manager ?? null;
 				if ( $fm && method_exists( $fm, 'clear_cache' ) ) { $fm->clear_cache(); }
 				return true;
@@ -2396,8 +2422,8 @@ class Claude_Bridge {
 	public static function flush_caches() {
 		$done = [];
 		if ( class_exists( '\RankMath\Sitemap\Cache' ) ) { \RankMath\Sitemap\Cache::invalidate_storage(); $done[] = 'rankmath-sitemap'; }
-		if ( function_exists( 'sg_cachepress_purge_everything' ) ) { sg_cachepress_purge_everything(); $done[] = 'siteground'; }
 		if ( class_exists( '\Elementor\Plugin' ) ) { \Elementor\Plugin::$instance->files_manager->clear_cache(); $done[] = 'elementor-css'; }
+		if ( function_exists( 'sg_cachepress_purge_everything' ) ) { sg_cachepress_purge_everything(); $done[] = 'siteground'; }
 		wp_cache_flush(); $done[] = 'object-cache';
 		return [ 'ok' => true, 'flushed' => $done ];
 	}
